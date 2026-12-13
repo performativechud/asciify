@@ -1,0 +1,17 @@
+[package]
+name = "asciify"
+version = "0.1.0"
+edition = "2021"
+description = "Render images and videos as ASCII art in the terminal"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.29"
+image = "0.25"
+ratatui = { version = "0.30", default-features = false, features = ["crossterm_0_29", "layout-cache", "macros"] }
+
+[profile.release]
+strip = true
+lto = true
