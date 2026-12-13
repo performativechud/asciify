@@ -145,7 +145,11 @@ impl App {
     }
 
     fn zoom(&mut self, delta: i32) {
-        let base = self.width.max(40) as i32;
+        let base = if self.width == 0 {
+            80
+        } else {
+            self.width as i32
+        };
         let next = (base + delta).clamp(8, 400) as usize;
         self.width = next;
         self.preview_key = (0, 0, false, false);
@@ -409,29 +413,6 @@ impl App {
             Span::styled("  image → ascii", Style::default().fg(MUTED)),
         ]);
         f.render_widget(Paragraph::new(left), area);
-
-        if let Some(file) = &self.file {
-            let right = format!(
-                "{} ",
-                file.file_name()
-                    .map(|n| n.to_string_lossy())
-                    .unwrap_or_default()
-            );
-            let w = right.chars().count() as u16;
-            if area.width > w + 4 {
-                let r = Rect {
-                    x: area.width - w,
-                    y: area.y,
-                    width: w,
-                    height: 1,
-                };
-                f.render_widget(
-                    Paragraph::new(Line::from(Span::styled(right, Style::default().fg(FAINT))))
-                        .alignment(Alignment::Right),
-                    r,
-                );
-            }
-        }
     }
 
     fn draw_input(&mut self, f: &mut Frame, area: Rect) {
@@ -543,7 +524,11 @@ impl App {
             return;
         }
 
-        let cols = self.width.min(inner.width as usize).max(1);
+        let cols = if self.width == 0 {
+            inner.width as usize
+        } else {
+            self.width.min(inner.width as usize)
+        };
         self.render_preview(cols);
 
         // Fit rows inside the panel, then center the block both ways.
@@ -642,7 +627,7 @@ impl App {
             return;
         }
         let r = Rect {
-            x: area.width - w,
+            x: area.x + area.width - w,
             y: area.y,
             width: w,
             height: 1,
@@ -705,7 +690,7 @@ fn render_right(f: &mut Frame, area: Rect, text: &str, color: Color) {
         return;
     }
     let r = Rect {
-        x: area.width - w,
+        x: area.x + area.width - w,
         y: area.y,
         width: w,
         height: 1,
@@ -809,6 +794,8 @@ mod tests {
         assert!(text.contains("colors"));
         assert!(text.contains("asciify"));
         assert!(!app.preview.is_empty());
+        let cols = app.preview.first().map(|l| l.spans.len()).unwrap_or(0);
+        assert!(cols > 40, "preview should fill the panel, got {cols} cols");
         let _ = std::fs::remove_file(path);
     }
 

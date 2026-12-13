@@ -2,6 +2,8 @@
 
 Turn images and videos into ASCII art in your terminal.
 
+![asciify TUI demo](assets/tui.gif)
+
 ```
 asciify cat.png
 ```
@@ -15,6 +17,8 @@ cargo install --path .
 Video needs `ffmpeg` and `ffprobe` on PATH.
 
 ## CLI
+
+![asciify CLI demo](assets/cli.gif)
 
 ```bash
 asciify <FILE>              # prompts "Allow colors? [y/N]" when run in a terminal
