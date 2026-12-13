@@ -16,8 +16,8 @@ use std::time::{Duration, Instant};
 use crate::ramp::{Ramp, DEFAULT_RAMP};
 use crate::render;
 
-// Palette: warm amber accent, cool grays, a teal for success.
-const ACCENT: Color = Color::Rgb(0xf5, 0x87, 0x1f);
+// Palette: sage green accent, cool grays, a teal for success.
+const ACCENT: Color = Color::Rgb(0x9c, 0xaf, 0x88);
 const TEAL: Color = Color::Rgb(0x4e, 0xc9, 0xb0);
 const FG: Color = Color::Rgb(0xd4, 0xd4, 0xd4);
 const MUTED: Color = Color::Rgb(0x6e, 0x6e, 0x6e);
