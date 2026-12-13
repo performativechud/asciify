@@ -1,22 +1,49 @@
-//! Minimal TUI: pick a file, toggle colors, preview.
+//! TUI: pick a file, tune the settings, preview it live.
 
 use anyhow::Result;
-use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyModifiers, MouseEvent};
+use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+use crossterm::execute;
 use image::DynamicImage;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Paragraph};
+use ratatui::widgets::{Block, BorderType, Borders, Paragraph};
 use ratatui::Frame;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::ramp::{Ramp, DEFAULT_RAMP};
 use crate::render;
 
+// Palette: warm amber accent, cool grays, a teal for success.
 const ACCENT: Color = Color::Rgb(0xf5, 0x87, 0x1f);
-const MUTED: Color = Color::Rgb(0x85, 0x85, 0x85);
+const TEAL: Color = Color::Rgb(0x4e, 0xc9, 0xb0);
 const FG: Color = Color::Rgb(0xd4, 0xd4, 0xd4);
+const MUTED: Color = Color::Rgb(0x6e, 0x6e, 0x6e);
+const FAINT: Color = Color::Rgb(0x3a, 0x3a, 0x3a);
+const PANEL: Color = Color::Rgb(0x28, 0x28, 0x2c);
+const ERR: Color = Color::Rgb(0xe5, 0x6b, 0x6b);
+
+/// A transient message shown at the bottom.
+struct Toast {
+    text: String,
+    kind: ToastKind,
+    born: Instant,
+}
+
+enum ToastKind {
+    Info,
+    Error,
+}
+
+/// Which option chip is focused on the file screen.
+#[derive(PartialEq, Clone, Copy)]
+enum Focus {
+    Color,
+    Ramp,
+    Width,
+}
 
 pub struct App {
     input: String,
@@ -29,10 +56,13 @@ pub struct App {
     width: usize,
     invert: bool,
     preview: Vec<Line<'static>>,
-    preview_key: (usize, usize, bool),
+    preview_key: (usize, usize, bool, bool),
     preview_off: usize,
     video: bool,
     play_requested: bool,
+    focus: Focus,
+    toast: Option<Toast>,
+    pulse: bool,
     quit: bool,
 }
 
@@ -50,10 +80,13 @@ impl App {
             width: 0,
             invert: false,
             preview: Vec::new(),
-            preview_key: (0, 0, false),
+            preview_key: (0, 0, false, false),
             preview_off: 0,
             video: false,
             play_requested: false,
+            focus: Focus::Color,
+            toast: None,
+            pulse: false,
             quit: false,
         };
         app.refresh_suggestions();
@@ -65,6 +98,14 @@ impl App {
         self.sel = 0;
     }
 
+    fn notify(&mut self, text: impl Into<String>, kind: ToastKind) {
+        self.toast = Some(Toast {
+            text: text.into(),
+            kind,
+            born: Instant::now(),
+        });
+    }
+
     fn load(&mut self, path: PathBuf, cols: usize) {
         if crate::video::is_motion(&path) {
             match crate::video::first_frame_image(&path, cols) {
@@ -74,10 +115,15 @@ impl App {
                     self.file = Some(path.clone());
                     self.input = path.display().to_string();
                     self.video = true;
-                    self.preview_key = (0, 0, false);
+                    self.preview_key = (0, 0, false, false);
                     self.zoom(0);
+                    self.notify("loaded video — press p to play", ToastKind::Info);
                 }
-                Err(e) => self.error = Some(format!("cannot open {}: {e}", path.display())),
+                Err(e) => {
+                    let msg = format!("cannot open {}: {e}", path.display());
+                    self.error = Some(msg.clone());
+                    self.notify(msg, ToastKind::Error);
+                }
             }
             return;
         }
@@ -88,10 +134,12 @@ impl App {
                 self.file = Some(path.clone());
                 self.input = path.display().to_string();
                 self.video = false;
-                self.preview_key = (0, 0, false);
+                self.preview_key = (0, 0, false, false);
             }
             Err(e) => {
-                self.error = Some(format!("cannot open {}: {e}", path.display()));
+                let msg = format!("cannot open {}: {e}", path.display());
+                self.error = Some(msg.clone());
+                self.notify(msg, ToastKind::Error);
             }
         }
     }
@@ -100,7 +148,7 @@ impl App {
         let base = self.width.max(40) as i32;
         let next = (base + delta).clamp(8, 400) as usize;
         self.width = next;
-        self.preview_key = (0, 0, false);
+        self.preview_key = (0, 0, false, false);
     }
 
     fn render_preview(&mut self, cols: usize) {
@@ -108,7 +156,7 @@ impl App {
             return;
         };
         let cols = cols.max(1);
-        let key = (cols, self.width, self.colors);
+        let key = (cols, self.width, self.colors, self.invert);
         if self.preview_key == key && !self.preview.is_empty() {
             return;
         }
@@ -131,15 +179,35 @@ impl App {
                 Line::from(spans)
             })
             .collect();
-        self.preview_key = (cols, self.width, self.colors);
+        self.preview_key = key;
     }
 
     pub fn run(mut self, mut term: ratatui::DefaultTerminal) -> Result<()> {
+        execute!(std::io::stdout(), EnableMouseCapture).ok();
+        let result = self.run_loop(&mut term);
+        execute!(std::io::stdout(), DisableMouseCapture).ok();
+        result
+    }
+
+    fn run_loop(&mut self, term: &mut ratatui::DefaultTerminal) -> Result<()> {
         while !self.quit {
             term.draw(|f| self.draw(f))?;
-            if event::poll(Duration::from_millis(200))? {
-                if let Event::Key(key) = event::read()? {
-                    self.on_key(key);
+            // Expire toasts after a few seconds.
+            if let Some(t) = &self.toast {
+                if t.born.elapsed() > Duration::from_secs(4) {
+                    self.toast = None;
+                }
+            }
+            // Animate the input cursor pulse at ~2Hz.
+            let pulse = (Instant::now().elapsed().as_millis() / 500).is_multiple_of(2);
+            if pulse != self.pulse {
+                self.pulse = pulse;
+            }
+            if event::poll(Duration::from_millis(120))? {
+                match event::read()? {
+                    Event::Key(key) => self.on_key(key),
+                    Event::Mouse(ev) => self.on_mouse(ev),
+                    _ => {}
                 }
             }
             if self.play_requested {
@@ -154,9 +222,11 @@ impl App {
                     };
                     ratatui::restore();
                     let played = crate::cli::play_video(&path, &opts);
-                    term = ratatui::init();
+                    *term = ratatui::init();
                     if let Err(e) = played {
-                        self.error = Some(format!("playback failed: {e}"));
+                        let msg = format!("playback failed: {e}");
+                        self.error = Some(msg.clone());
+                        self.notify(msg, ToastKind::Error);
                     }
                 }
             }
@@ -173,6 +243,17 @@ impl App {
             self.on_file_key(key);
         } else {
             self.on_input_key(key);
+        }
+    }
+
+    fn on_mouse(&mut self, ev: MouseEvent) {
+        // Wheel scrolls the preview when a file is open.
+        if self.file.is_some() {
+            match ev.kind {
+                crossterm::event::MouseEventKind::ScrollDown => self.scroll(3),
+                crossterm::event::MouseEventKind::ScrollUp => self.scroll(-3),
+                _ => {}
+            }
         }
     }
 
@@ -224,14 +305,17 @@ impl App {
         match key.code {
             KeyCode::Char('[') => self.zoom(-4),
             KeyCode::Char(']') => self.zoom(4),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.zoom(4),
+            KeyCode::Char('-') => self.zoom(-4),
             KeyCode::Char('r') => {
                 self.invert = !self.invert;
-                self.preview_key = (0, 0, false);
+                self.preview_key = (0, 0, false, false);
             }
             KeyCode::Char('q') | KeyCode::Esc => {
                 self.file = None;
                 self.image = None;
                 self.preview.clear();
+                self.focus = Focus::Color;
                 self.refresh_suggestions();
             }
             KeyCode::Char('c') => self.set_colors(!self.colors),
@@ -242,8 +326,31 @@ impl App {
             KeyCode::PageUp => self.scroll(-10),
             KeyCode::PageDown => self.scroll(10),
             KeyCode::Home => self.preview_off = 0,
+            KeyCode::Tab | KeyCode::Left | KeyCode::Right => self.cycle_focus(key.code),
+            KeyCode::Enter | KeyCode::Char(' ') => self.activate_focus(),
             KeyCode::Char('p') if self.video => self.play_requested = true,
             _ => {}
+        }
+    }
+
+    fn cycle_focus(&mut self, code: KeyCode) {
+        let order = [Focus::Color, Focus::Ramp, Focus::Width];
+        let idx = order.iter().position(|f| *f == self.focus).unwrap_or(0);
+        let next = match code {
+            KeyCode::Left => (idx + order.len() - 1) % order.len(),
+            _ => (idx + 1) % order.len(),
+        };
+        self.focus = order[next];
+    }
+
+    fn activate_focus(&mut self) {
+        match self.focus {
+            Focus::Color => self.set_colors(!self.colors),
+            Focus::Ramp => {
+                self.invert = !self.invert;
+                self.preview_key = (0, 0, false, false);
+            }
+            Focus::Width => self.preview_key = (0, 0, false, false),
         }
     }
 
@@ -254,153 +361,363 @@ impl App {
 
     fn set_colors(&mut self, on: bool) {
         self.colors = on;
-        self.preview_key = (0, 0, false);
+        self.preview_key = (0, 0, false, false);
     }
 
     fn draw(&mut self, f: &mut Frame) {
         let area = f.area();
+        // Paint a background so panels sit on a base tone.
+        f.render_widget(
+            Block::new().style(Style::default().bg(Color::Rgb(0x18, 0x18, 0x1c))),
+            area,
+        );
+
+        // Frame with a 1-cell margin for breathing room.
+        let outer = Rect {
+            x: area.x + 1,
+            y: area.y,
+            width: area.width.saturating_sub(2),
+            height: area.height,
+        };
+
         let [header, body, footer] = Layout::vertical([
             Constraint::Length(1),
             Constraint::Min(3),
             Constraint::Length(1),
         ])
-        .areas(area);
+        .areas(outer);
 
-        f.render_widget(header_line(), header);
+        self.draw_header(f, header);
 
         if self.file.is_none() {
             self.draw_input(f, body);
-            f.render_widget(
-                Paragraph::new(Line::from(vec![
-                    hint("enter"),
-                    label("load"),
-                    hint("  tab"),
-                    label("complete"),
-                    hint("  esc"),
-                    label("quit"),
-                ])),
-                footer,
-            );
-            return;
+            self.draw_input_footer(f, footer);
+        } else {
+            self.draw_preview(f, body);
+            self.draw_preview_footer(f, footer);
         }
-        self.draw_preview(f, body);
-        f.render_widget(
-            Paragraph::new(Line::from(vec![
-                hint("c"),
-                label("colors"),
-                hint("  [ ]"),
-                label("width"),
-                hint("  r"),
-                label("invert"),
-                hint("  ↑↓"),
-                label("scroll"),
-                hint("  esc"),
-                label("back"),
-                hint("  q"),
-                label("quit"),
-            ])),
-            footer,
-        );
+    }
+
+    fn draw_header(&self, f: &mut Frame, area: Rect) {
+        let left = Line::from(vec![
+            Span::styled("  ", Style::default()),
+            Span::styled("◆ ", Style::default().fg(ACCENT)),
+            Span::styled(
+                "asciify",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled("  image → ascii", Style::default().fg(MUTED)),
+        ]);
+        f.render_widget(Paragraph::new(left), area);
+
+        if let Some(file) = &self.file {
+            let right = format!(
+                "{} ",
+                file.file_name()
+                    .map(|n| n.to_string_lossy())
+                    .unwrap_or_default()
+            );
+            let w = right.chars().count() as u16;
+            if area.width > w + 4 {
+                let r = Rect {
+                    x: area.width - w,
+                    y: area.y,
+                    width: w,
+                    height: 1,
+                };
+                f.render_widget(
+                    Paragraph::new(Line::from(Span::styled(right, Style::default().fg(FAINT))))
+                        .alignment(Alignment::Right),
+                    r,
+                );
+            }
+        }
     }
 
     fn draw_input(&mut self, f: &mut Frame, area: Rect) {
-        let [prompt, list, options, _] = Layout::vertical([
-            Constraint::Length(2),
-            Constraint::Min(1),
-            Constraint::Length(4),
-            Constraint::Min(0),
-        ])
-        .areas(area);
+        // Center a narrow column on wide terminals.
+        let col_w = area.width.clamp(30, 76);
+        let col = Rect {
+            x: area.x + (area.width.saturating_sub(col_w)) / 2,
+            y: area.y,
+            width: col_w,
+            height: area.height,
+        };
 
+        let [prompt, list] =
+            Layout::vertical([Constraint::Length(3), Constraint::Min(1)]).areas(col);
+
+        self.draw_prompt(f, prompt);
+        self.draw_suggestions(f, list);
+    }
+
+    fn draw_prompt(&mut self, f: &mut Frame, area: Rect) {
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(ACCENT))
+            .title(Line::from(Span::styled(
+                " open ",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )))
+            .title_alignment(Alignment::Left);
+
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        let cursor = if self.pulse { "▌" } else { " " };
         let line = Line::from(vec![
-            Span::styled("›  ", Style::default().fg(ACCENT)),
+            Span::styled(" ❯ ", Style::default().fg(TEAL)),
             Span::styled(self.input.clone(), Style::default().fg(FG)),
-            Span::styled("█", Style::default().fg(ACCENT)),
+            Span::styled(cursor, Style::default().fg(ACCENT)),
         ]);
-        f.render_widget(
-            Paragraph::new(line).block(Block::new().title("open")),
-            prompt,
-        );
+        f.render_widget(Paragraph::new(line), inner);
+    }
+
+    fn draw_suggestions(&mut self, f: &mut Frame, area: Rect) {
+        if self.suggestions.is_empty() && !self.input.is_empty() {
+            return;
+        }
+        let visible = area.height as usize;
+        // Keep the selection in view.
+        let start = if self.sel >= visible && visible > 0 {
+            self.sel + 1 - visible
+        } else {
+            0
+        };
 
         let rows: Vec<Line> = self
             .suggestions
             .iter()
-            .take(list.height.saturating_sub(1) as usize)
             .enumerate()
+            .skip(start)
+            .take(visible)
             .map(|(i, p)| {
-                let name = p.file_name().map(|n| n.to_string_lossy().to_string());
-                let text = name.unwrap_or_else(|| p.display().to_string());
-                let dir = if p.is_dir() { "/" } else { "" };
-                let style = if i == self.sel {
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                let name = p
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| p.display().to_string());
+                let is_dir = p.is_dir();
+                let selected = i == self.sel;
+                let (fg, bg, marker) = if selected {
+                    (Color::Rgb(0x0, 0x0, 0x0), ACCENT, "▸ ")
+                } else if is_dir {
+                    (TEAL, Color::Reset, "  ")
                 } else {
-                    Style::default().fg(MUTED)
+                    (MUTED, Color::Reset, "  ")
                 };
-                Line::from(Span::styled(format!("  {text}{dir}"), style))
+                let suffix = if is_dir { "/" } else { "" };
+                let mut style = Style::default().fg(fg);
+                if selected {
+                    style = style.bg(bg).add_modifier(Modifier::BOLD);
+                }
+                Line::from(Span::styled(format!(" {marker}{name}{suffix}"), style))
             })
             .collect();
-        f.render_widget(Paragraph::new(rows), list);
 
-        let err = self.error.clone().unwrap_or_default();
-        let opts = format!(
-            "colors {}\nwidth {}\ninvert {}\n{}",
-            if self.colors { "on" } else { "off" },
-            if self.width == 0 {
+        f.render_widget(Paragraph::new(rows), area);
+    }
+
+    fn draw_preview(&mut self, f: &mut Frame, area: Rect) {
+        let title = self.file.as_ref().map(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default()
+        });
+        let block = Block::new()
+            .borders(Borders::ALL)
+            .border_type(BorderType::Rounded)
+            .border_style(Style::default().fg(PANEL))
+            .title(Line::from(vec![
+                Span::styled(" ", Style::default()),
+                Span::styled(
+                    title.unwrap_or_default(),
+                    Style::default().fg(FG).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(" ", Style::default()),
+            ]));
+        let inner = block.inner(area);
+        f.render_widget(block, area);
+
+        if inner.width == 0 || inner.height == 0 {
+            return;
+        }
+
+        let cols = self.width.min(inner.width as usize).max(1);
+        self.render_preview(cols);
+
+        // Fit rows inside the panel, then center the block both ways.
+        let rows = inner.height as usize;
+        let visible: Vec<Line> = self
+            .preview
+            .iter()
+            .skip(self.preview_off)
+            .take(rows)
+            .cloned()
+            .collect();
+
+        let top_pad = rows.saturating_sub(visible.len()) / 2;
+        let mut lines: Vec<Line> = Vec::with_capacity(rows);
+        for _ in 0..top_pad {
+            lines.push(Line::default());
+        }
+        lines.extend(visible);
+
+        f.render_widget(Paragraph::new(lines).alignment(Alignment::Center), inner);
+    }
+
+    fn draw_input_footer(&self, f: &mut Frame, area: Rect) {
+        let left = Line::from(vec![
+            key("enter"),
+            label("load"),
+            sep(),
+            key("tab"),
+            label("complete"),
+            sep(),
+            key("↑↓"),
+            label("move"),
+            sep(),
+            key("esc"),
+            label("quit"),
+        ]);
+        f.render_widget(Paragraph::new(left), area);
+        if let Some(t) = &self.toast {
+            self.draw_toast(f, area, t);
+        }
+        if self.toast.is_none() && !self.suggestions.is_empty() {
+            let hint = format!("{} matches ", self.suggestions.len());
+            render_right(f, area, &hint, FAINT);
+        }
+    }
+
+    fn draw_preview_footer(&self, f: &mut Frame, area: Rect) {
+        let color_chip = chip("colors", on_off(self.colors), Focus::Color, self.focus);
+        let ramp_chip = chip(
+            "ramp",
+            if self.invert { "inv" } else { "norm" },
+            Focus::Ramp,
+            self.focus,
+        );
+        let width_chip = chip(
+            "width",
+            &if self.width == 0 {
                 "auto".to_string()
             } else {
                 self.width.to_string()
             },
-            if self.invert { "yes" } else { "no" },
-            err
+            Focus::Width,
+            self.focus,
         );
+
+        let mut spans = vec![key(" tab/←→ "), label("focus"), sep()];
+        spans.extend(color_chip);
+        spans.push(Span::styled(" ", Style::default()));
+        spans.extend(ramp_chip);
+        spans.push(Span::styled(" ", Style::default()));
+        spans.extend(width_chip);
+        spans.push(sep());
+        spans.push(key("↑↓"));
+        spans.push(label("scroll"));
+        spans.push(sep());
+        spans.push(key("esc"));
+        spans.push(label("back"));
+
+        f.render_widget(Paragraph::new(Line::from(spans)), area);
+
+        if self.video && self.toast.is_none() {
+            render_right(f, area, "p play ", TEAL);
+        } else if let Some(t) = &self.toast {
+            self.draw_toast(f, area, t);
+        }
+    }
+
+    fn draw_toast(&self, f: &mut Frame, area: Rect, t: &Toast) {
+        let color = match t.kind {
+            ToastKind::Info => TEAL,
+            ToastKind::Error => ERR,
+        };
+        let text = format!(" {} ", t.text);
+        let w = (text.chars().count() as u16).min(area.width);
+        if area.width <= w {
+            return;
+        }
+        let r = Rect {
+            x: area.width - w,
+            y: area.y,
+            width: w,
+            height: 1,
+        };
         f.render_widget(
-            Paragraph::new(opts)
-                .style(Style::default().fg(MUTED))
-                .block(Block::new().title("options")),
-            options,
+            Paragraph::new(Line::from(Span::styled(
+                text,
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(color)
+                    .add_modifier(Modifier::BOLD),
+            )))
+            .alignment(Alignment::Right),
+            r,
         );
     }
+}
 
-    fn draw_preview(&mut self, f: &mut Frame, area: Rect) {
-        let file = self.file.clone().unwrap_or_default();
-        let name = file
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let block = Block::new().title(format!(" {name} "));
-        let inner = block.inner(area);
-        f.render_widget(block, area);
-
-        let cols = self.width.min(inner.width as usize).max(1);
-        self.render_preview(cols.min(inner.width as usize));
-        let lines: Vec<Line> = self
-            .preview
-            .iter()
-            .skip(self.preview_off)
-            .take(inner.height as usize)
-            .cloned()
-            .collect();
-        f.render_widget(Paragraph::new(lines), inner);
+fn on_off(v: bool) -> &'static str {
+    if v {
+        "on"
+    } else {
+        "off"
     }
 }
 
-fn header_line() -> Paragraph<'static> {
-    Paragraph::new(Line::from(vec![
+fn chip<'a>(name: &'a str, value: &str, who: Focus, focus: Focus) -> Vec<Span<'a>> {
+    let active = who == focus;
+    let (bg, fg) = if active {
+        (ACCENT, Color::Black)
+    } else {
+        (PANEL, MUTED)
+    };
+    vec![
+        Span::styled(format!(" {name} "), Style::default().fg(fg).bg(bg)),
         Span::styled(
-            "asciify",
-            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            format!(" {value} "),
+            Style::default()
+                .fg(if active { FG } else { FAINT })
+                .bg(Color::Rgb(0x20, 0x20, 0x24)),
         ),
-        Span::styled(" · ", Style::default().fg(MUTED)),
-        Span::styled("image to text", Style::default().fg(MUTED)),
-    ]))
+    ]
 }
 
-fn hint(s: &'static str) -> Span<'static> {
-    Span::styled(s, Style::default().fg(ACCENT))
+fn key(s: &'static str) -> Span<'static> {
+    Span::styled(format!(" {s} "), Style::default().fg(ACCENT))
 }
 
 fn label(s: &'static str) -> Span<'static> {
     Span::styled(s, Style::default().fg(MUTED))
+}
+
+fn sep() -> Span<'static> {
+    Span::styled(" · ", Style::default().fg(FAINT))
+}
+
+fn render_right(f: &mut Frame, area: Rect, text: &str, color: Color) {
+    let w = text.chars().count() as u16;
+    if area.width <= w {
+        return;
+    }
+    let r = Rect {
+        x: area.width - w,
+        y: area.y,
+        width: w,
+        height: 1,
+    };
+    f.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            text.to_string(),
+            Style::default().fg(color),
+        )))
+        .alignment(Alignment::Right),
+        r,
+    );
 }
 
 pub fn expand(input: &str) -> String {
