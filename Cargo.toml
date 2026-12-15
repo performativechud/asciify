@@ -1,5 +1,5 @@
 [package]
-name = "asciify"
+name = "asciify-cli"
 version = "0.1.0"
 edition = "2021"
 description = "Render images and videos as ASCII art in the terminal"
@@ -8,6 +8,10 @@ repository = "https://github.com/performativechud/asciify"
 keywords = ["ascii", "image", "video", "terminal", "tui"]
 categories = ["command-line-utilities", "multimedia::images"]
 readme = "README.md"
+
+[[bin]]
+name = "asciify"
+path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"

@@ -11,6 +11,12 @@ asciify cat.png
 ## Install
 
 ```bash
+cargo install asciify-cli   # installs the `asciify` binary
+```
+
+Or build from source:
+
+```bash
 cargo install --path .
 ```
 
