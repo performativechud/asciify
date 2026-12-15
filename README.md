@@ -61,9 +61,9 @@ matches as you type (`tab` completes, `enter` loads). Once loaded:
 
 ## Formats
 
-Still images: PNG, JPEG, GIF (first frame), WebP, BMP, TIFF, and anything
-else `image` decodes. Videos and animated GIF: MP4, MKV, MOV, WebM, AVI, GIF,
-and anything `ffmpeg` decodes.
+Still images: PNG, JPEG, WebP, BMP, TIFF, and anything else `image` decodes.
+Videos and animated GIF: MP4, MKV, MOV, WebM, AVI, GIF, and anything
+`ffmpeg` decodes.
 
 Width comes from the terminal; height follows the source aspect ratio, with
 a 2:1 cell correction so circles stay round.

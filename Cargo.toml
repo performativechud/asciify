@@ -1,6 +1,6 @@
 [package]
 name = "asciify-cli"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Render images and videos as ASCII art in the terminal"
 license = "MIT"
