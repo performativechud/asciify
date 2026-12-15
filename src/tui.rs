@@ -63,6 +63,8 @@ pub struct App {
     focus: Focus,
     toast: Option<Toast>,
     pulse: bool,
+    started: Instant,
+    fps: Option<f32>,
     quit: bool,
 }
 
@@ -87,6 +89,8 @@ impl App {
             focus: Focus::Color,
             toast: None,
             pulse: false,
+            started: Instant::now(),
+            fps: None,
             quit: false,
         };
         app.refresh_suggestions();
@@ -203,7 +207,7 @@ impl App {
                 }
             }
             // Animate the input cursor pulse at ~2Hz.
-            let pulse = (Instant::now().elapsed().as_millis() / 500).is_multiple_of(2);
+            let pulse = (self.started.elapsed().as_millis() / 500).is_multiple_of(2);
             if pulse != self.pulse {
                 self.pulse = pulse;
             }
@@ -221,7 +225,7 @@ impl App {
                         colors: self.colors,
                         width: Some(self.width),
                         ramp: Ramp::new(DEFAULT_RAMP, self.invert),
-                        fps: None,
+                        fps: self.fps,
                         looping: false,
                     };
                     ratatui::restore();
@@ -333,6 +337,19 @@ impl App {
             KeyCode::Tab | KeyCode::Left | KeyCode::Right => self.cycle_focus(key.code),
             KeyCode::Enter | KeyCode::Char(' ') => self.activate_focus(),
             KeyCode::Char('p') if self.video => self.play_requested = true,
+            KeyCode::Char('f') if self.video => {
+                self.fps = match self.fps {
+                    None => Some(15.0),
+                    Some(f) if f < 20.0 => Some(24.0),
+                    Some(f) if f < 28.0 => Some(30.0),
+                    _ => None,
+                };
+                let label = match self.fps {
+                    Some(f) => format!("playback {f:.0}fps"),
+                    None => "playback: source fps".to_string(),
+                };
+                self.notify(label, ToastKind::Info);
+            }
             _ => {}
         }
     }

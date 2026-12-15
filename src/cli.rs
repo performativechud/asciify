@@ -1,7 +1,7 @@
 //! Command line path: render a still image or play a video.
 
 use anyhow::{bail, Context, Result};
-use crossterm::cursor::{Hide, MoveTo, Show};
+use crossterm::cursor::{Hide, Show};
 use crossterm::event::{self, Event, KeyCode, KeyModifiers};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -116,7 +116,7 @@ fn playback_loop<W: Write>(
     frame_time: Duration,
     opts: &Options,
 ) -> Result<()> {
-    let (term_cols, term_rows) = terminal::size().unwrap_or((80, 24));
+    let (_, term_rows) = terminal::size().unwrap_or((80, 24));
     let status_row = term_rows.saturating_sub(1).max(rows as u16);
     let frame_count = video.info().duration.map(|d| (d * fps).max(1.0) as u64);
 
@@ -146,10 +146,7 @@ fn playback_loop<W: Write>(
                 Some(n) if n > 0 => format!("{:.1}s", n as f32 / fps),
                 _ => "?".to_string(),
             };
-            buf.push_str(&format!(
-                "\x1b[{};1H\x1b[2K{:.1}s / {}  {:.0}fps  q to stop",
-                status_row, secs, total, fps
-            ));
+            buf.push_str(&status_line(status_row, secs, &total, fps));
             out.write_all(buf.as_bytes())?;
             out.flush()?;
 
@@ -184,14 +181,28 @@ fn playback_loop<W: Write>(
                 }
             }
         }
-        let _ = cols;
     }
-    let _ = term_cols;
     Ok(())
 }
 
-/// Move the cursor to the status row; kept separate so tests can skip it.
-#[allow(dead_code)]
-fn cursor_to_status() -> crossterm::cursor::MoveTo {
-    MoveTo(0, 0)
+/// Builds the status bar escape sequence for the given playback position.
+fn status_line(status_row: u16, secs: f32, total: &str, fps: f32) -> String {
+    format!(
+        "\x1b[{};1H\x1b[2K{:.1}s / {}  {:.0}fps  q to stop",
+        status_row, secs, total, fps
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_line_shows_progress_and_fps() {
+        let s = status_line(5, 1.25, "10.0s", 30.0);
+        assert!(s.starts_with("\x1b[5;1H\x1b[2K"));
+        assert!(s.contains("1.2s / 10.0s"));
+        assert!(s.contains("30fps"));
+        assert!(s.contains("q to stop"));
+    }
 }
