@@ -117,11 +117,12 @@ fn playback_loop<W: Write>(
     opts: &Options,
 ) -> Result<()> {
     let (_, term_rows) = terminal::size().unwrap_or((80, 24));
-    let status_row = term_rows.saturating_sub(1).max(rows as u16);
+    // Pin the status bar to the last terminal row even if the grid is taller.
+    let status_row = term_rows.saturating_sub(1);
     let frame_count = video.info().duration.map(|d| (d * fps).max(1.0) as u64);
 
     'outer: loop {
-        let mut reader = video.frames(cols, rows)?;
+        let mut reader = video.frames(cols, rows, fps)?;
         let start = Instant::now();
         let mut index = 0u64;
         loop {

@@ -23,7 +23,7 @@ pub fn is_motion(path: &Path) -> bool {
 pub fn first_frame_image(path: &Path, cols: usize) -> Result<(image::RgbImage, VideoInfo)> {
     let video = Video::open(path)?;
     let (cols, rows) = video.grid_shape(cols.max(2));
-    let mut reader = video.frames(cols, rows)?;
+    let mut reader = video.frames(cols, rows, video.effective_fps())?;
     let data = reader
         .next_frame()?
         .ok_or_else(|| anyhow!("ffmpeg produced no frames for {}", path.display()))?;
@@ -128,21 +128,13 @@ impl Video {
         self.info.fps.clamp(1.0, MAX_FPS)
     }
 
-    /// Start a frame producer. `cols`/`rows` are output cell counts.
-    pub fn frames(&self, cols: usize, rows: usize) -> Result<FrameReader> {
-        let size = format!("{cols}x{rows}");
+    /// Start a frame producer. `cols`/`rows` are output cell counts. `fps`
+    /// resamples ffmpeg's output so one frame is emitted per playback tick.
+    pub fn frames(&self, cols: usize, rows: usize, fps: f32) -> Result<FrameReader> {
         let child = Command::new("ffmpeg")
             .args(["-v", "error", "-i"])
             .arg(&self.path)
-            .args([
-                "-vf",
-                &format!("scale={size}:flags=area"),
-                "-f",
-                "rawvideo",
-                "-pix_fmt",
-                "rgb24",
-                "-",
-            ])
+            .args(frame_args(cols, rows, fps))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -153,6 +145,22 @@ impl Video {
             frame_len: cols * rows * 3,
         })
     }
+}
+
+/// ffmpeg output args (everything after the input path). `-r` makes ffmpeg
+/// drop/duplicate frames to `fps`, so playback matches wall-clock time.
+fn frame_args(cols: usize, rows: usize, fps: f32) -> Vec<String> {
+    vec![
+        "-vf".into(),
+        format!("scale={cols}x{rows}:flags=area"),
+        "-r".into(),
+        format!("{fps}"),
+        "-f".into(),
+        "rawvideo".into(),
+        "-pix_fmt".into(),
+        "rgb24".into(),
+        "-".into(),
+    ]
 }
 
 pub struct FrameReader {
@@ -224,6 +232,14 @@ mod tests {
             path: PathBuf::new(),
         };
         assert_eq!(v.effective_fps(), MAX_FPS);
+    }
+
+    #[test]
+    fn frame_args_request_fps_resample() {
+        let args = frame_args(80, 40, 15.0);
+        let r = args.iter().position(|a| a == "-r").expect("-r present");
+        assert_eq!(args[r + 1], "15");
+        assert!(args.contains(&"scale=80x40:flags=area".to_string()));
     }
 
     #[test]

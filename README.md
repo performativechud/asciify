@@ -55,6 +55,7 @@ matches as you type (`tab` completes, `enter` loads). Once loaded:
 | `[` `]` | narrower / wider |
 | `↑` `↓` `pgup` `pgdn` `home` | scroll preview |
 | `p` | play video (in the alternate screen) |
+| `f` | cycle playback fps (source → 15 → 24 → 30) |
 | `esc` | back to picker |
 | `q` | quit |
 
