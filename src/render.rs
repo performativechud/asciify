@@ -119,7 +119,10 @@ pub fn write_plain<W: Write>(grid: &Grid, mut out: W) -> std::io::Result<()> {
     out.write_all(grid.to_plain().as_bytes())
 }
 
-pub fn write_ansi<W: Write>(grid: &Grid, mut out: W) -> std::io::Result<()> {
+/// Write ANSI when raw mode is off. `crlf` is for alternate-screen playback,
+/// where the terminal does not translate `\n` into a carriage return.
+pub fn write_ansi<W: Write>(grid: &Grid, mut out: W, crlf: bool) -> std::io::Result<()> {
+    let nl = if crlf { "\r\n" } else { "\n" };
     let mut buf = String::with_capacity((grid.width * 20 + 8) * grid.height);
     for row in grid.rows() {
         let mut last = None;
@@ -133,7 +136,8 @@ pub fn write_ansi<W: Write>(grid: &Grid, mut out: W) -> std::io::Result<()> {
             }
             buf.push(cell.ch);
         }
-        buf.push_str("\x1b[0m\n");
+        buf.push_str("\x1b[0m");
+        buf.push_str(nl);
     }
     out.write_all(buf.as_bytes())
 }
@@ -170,6 +174,22 @@ mod tests {
         let text = grid.to_plain();
         assert_eq!(text.lines().count(), grid.height);
         assert!(text.lines().all(|l| l.chars().count() == grid.width));
+    }
+
+    #[test]
+    fn ansi_crlf_for_raw_playback() {
+        let img = DynamicImage::new_rgb8(2, 2);
+        let grid = render(&img, 2, &Ramp::new(crate::ramp::DEFAULT_RAMP, false));
+        let mut plain = Vec::new();
+        write_ansi(&grid, &mut plain, false).unwrap();
+        let mut raw = Vec::new();
+        write_ansi(&grid, &mut raw, true).unwrap();
+        assert!(String::from_utf8_lossy(&plain).contains('\n'));
+        assert!(!String::from_utf8_lossy(&plain).contains("\r\n"));
+        assert_eq!(
+            String::from_utf8_lossy(&raw).matches("\r\n").count(),
+            grid.height
+        );
     }
 
     #[test]

@@ -78,7 +78,7 @@ fn draw_image(img: &DynamicImage, opts: &Options) -> Result<()> {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
     if opts.colors {
-        render::write_ansi(&grid, &mut out)?;
+        render::write_ansi(&grid, &mut out, false)?;
     } else {
         render::write_plain(&grid, &mut out)?;
     }
@@ -134,7 +134,7 @@ fn playback_loop<W: Write>(
             buf.push_str("\x1b[H");
             if opts.colors {
                 let mut body = Vec::new();
-                render::write_ansi(&grid, &mut body)?;
+                render::write_ansi(&grid, &mut body, true)?;
                 buf.push_str(&String::from_utf8_lossy(&body));
             } else {
                 for row in grid.rows() {
